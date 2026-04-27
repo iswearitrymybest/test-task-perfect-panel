@@ -1,0 +1,61 @@
+- name: Configure server
+  hosts: servers
+  become: true
+  vars_files:
+    - vars/vars.yml
+    - vars/vault.yml
+
+  tasks:
+    - name: Set timezone to UTC+0
+      community.general.timezone:
+        name: UTC
+
+    - name: Remove default user
+      ansible.builtin.user:
+        name: "{{ default_user_to_remove }}"
+        state: absent
+        remove: true
+
+    - name: Ensure deploy user exists
+      ansible.builtin.user:
+        name: "{{ deploy_user }}"
+        shell: /bin/bash
+        create_home: true
+        groups: sudo
+        append: true
+
+    - name: Get public key from the private key used by Ansible
+      ansible.builtin.set_fact:
+        ansible_authorized_key: >-
+          {{
+            lookup(
+              'ansible.builtin.pipe',
+              'ssh-keygen -y -f ' ~ (ansible_ssh_private_key_file | expanduser | quote)
+            )
+          }}
+      become: false
+
+    - name: Add public key to authorized_keys
+      ansible.posix.authorized_key:
+        user: deploy
+        key: "{{ ansible_authorized_key }}"
+        state: present
+        manage_dir: true
+
+    - name: Install deploy private SSH key from vault
+      ansible.builtin.copy:
+        dest: "/home/{{ deploy_user }}/.ssh/id_rsa"
+        content: "{{ vault_deploy_private_key }}"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Install deploy public SSH key
+      ansible.builtin.copy:
+        dest: "/home/{{ deploy_user }}/.ssh/id_rsa.pub"
+        content: "{{ deploy_public_key }}"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0644"
+

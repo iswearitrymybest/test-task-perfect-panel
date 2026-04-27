@@ -1,0 +1,53 @@
+deploy_user: deploy
+default_user_to_remove: debian
+mysql_version: "8.4.9-1debian13"
+python_version: "3.13.5"
+python_prefix: "/opt/python3"
+mysql_apt_repo: "deb [trusted=yes] http://repo.mysql.com/apt/debian/ {{ ansible_distribution_release }} mysql-8.4-lts"
+deploy_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBkIBm/vjcCocLxO2TvqAz/hofd93q1A0yMRT5C2Gspu deploy@example.dev"
+packages:
+- nginx
+- libfreetype6
+- libfreetype6-dev
+- zlib1g
+- zlib1g-dev 
+- libxml2
+- libxml2-dev
+- libxslt1-dev
+- libxslt1.1
+- gcc
+- curl
+- make
+- libcurl4-openssl-dev 
+- libssl-dev
+- mc
+- wget
+- aptitude
+- unzip
+- htop
+- nload
+- libffi-dev
+- libmariadb-dev 
+- gnupg2
+- pkg-config
+- tcl
+- git
+- sendmail
+- openssl
+- python3-minimal
+- python3-pymysql
+- screen
+- ethtool
+- openssl
+- nodejs
+- npm
+- php-cli
+
+python_packages:
+- pycurl
+- mysqlclient
+- mysql-connector-python
+- certifi
+- redis
+- sentry-sdk
+- setuptools

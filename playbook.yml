@@ -1,0 +1,276 @@
+- name: Configure server
+  hosts: servers
+  become: true
+  vars_files:
+    - vars/vars.yml
+    - vars/vault.yml
+
+  pre_tasks:
+    - name: Check OS is Debian 13
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Debian"
+          - ansible_distribution_major_version == "13"
+        fail_msg: "Playbook is only for Debian 13."
+
+    - name: Detect current SSH user
+      ansible.builtin.command: id -un
+      become: false
+      register: current_ssh_user
+      changed_when: false
+
+    - name: Prevent removing current SSH user
+      ansible.builtin.assert:
+        that:
+          - current_ssh_user.stdout != default_user_to_remove
+        fail_msg: "Ansible connected under the user {{ default_user_to_remove }}. It cannot be removed during the execution of the playbook."
+
+  tasks:
+    - name: Set timezone to UTC+0
+      community.general.timezone:
+        name: UTC
+
+    - name: Remove default user
+      ansible.builtin.user:
+        name: "{{ default_user_to_remove }}"
+        state: absent
+        remove: true
+
+    - name: Install base packages
+      ansible.builtin.apt:
+        name: "{{ packages }}"
+        state: present
+        update_cache: true
+
+    - name: Configure MySQL apt repository
+      ansible.builtin.apt_repository:
+        repo: "{{ mysql_apt_repo }}"
+        filename: mysql
+        state: present
+        update_cache: true
+
+    - name: Install MySQL 8.4.9 LTS
+      ansible.builtin.apt:
+        name:
+          - "mysql-client={{ mysql_version }}"
+          - "mysql-server={{ mysql_version }}"
+        state: present
+        update_cache: true
+
+    - name: Ensure MySQL service is enabled and started
+      ansible.builtin.service:
+        name: mysql
+        enabled: true
+        state: started
+
+    - name: Configure MySQL root user password
+      community.mysql.mysql_user:
+        name: root
+        host: localhost
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        plugin: caching_sha2_password
+        plugin_auth_string: "{{ vault_mysql_root_password }}"
+        update_password: always
+        priv: '*.*:ALL,GRANT'
+        column_case_sensitive: true
+        check_implicit_admin: true
+        state: present
+      no_log: true
+
+    - name: Download Python source archive
+      ansible.builtin.get_url:
+        url: "https://www.python.org/ftp/python/{{ python_version }}/Python-{{ python_version }}.tgz"
+        dest: "/usr/local/src/Python-{{ python_version }}.tgz"
+        mode: "0644"
+
+    - name: Extract Python source
+      ansible.builtin.unarchive:
+        src: "/usr/local/src/Python-{{ python_version }}.tgz"
+        dest: /usr/local/src/
+        remote_src: true
+        creates: "/usr/local/src/Python-{{ python_version }}"
+
+    - name: Build and install Python {{ python_version }}
+      ansible.builtin.shell: |
+        ./configure --prefix="{{ python_prefix }}"
+        make
+        make install
+      args:
+        chdir: "/usr/local/src/Python-{{ python_version }}"
+        creates: "{{ python_prefix }}/bin/python3"
+
+    - name: Upgrade pip for Python
+      ansible.builtin.command: "{{ python_prefix }}/bin/pip3 install --upgrade pip"
+      changed_when: false
+
+    - name: Install Python packages
+      ansible.builtin.pip:
+        executable: "{{ python_prefix }}/bin/pip3"
+        name: "{{ python_packages }}"
+        state: present
+
+    - name: Install Composer installer
+      ansible.builtin.get_url:
+        url: https://getcomposer.org/installer
+        dest: /tmp/composer-setup.php
+        mode: "0755"
+
+    - name: Install Composer
+      ansible.builtin.command: "php /tmp/composer-setup.php --install-dir=/usr/local/bin --filename=composer"
+      args:
+        creates: /usr/local/bin/composer
+
+    - name: Ensure deploy user exists
+      ansible.builtin.user:
+        name: "{{ deploy_user }}"
+        shell: /bin/bash
+        create_home: true
+        groups: sudo
+        append: true
+
+    - name: Get public key from the private key used by Ansible
+      ansible.builtin.set_fact:
+        ansible_authorized_key: "{{lookup('ansible.builtin.pipe','ssh-keygen -y -f ' ~ (ansible_ssh_private_key_file | expanduser | quote))}}"
+      become: false
+
+      # Здесь также можно читать authorized_key юзера ansible, но в таком случае мы не гарантируем, что в authorized_key находится всего один ключ.
+      # Имплементация выше подходит только для случаев, когда ssh ключ не зашифрован паролем. 
+      # Если ключ, с которого разворачивается система, зашифрован и мы гарантируем, что в authorized_key пользователя ansible только один ключ - в этом случае можно использовать вариант ниже:
+      # - name: Read authorized_key
+      # ansible.builtin.slurp:
+      #   src: "/home/{{ ansible_user }}/.ssh/authorized_key"
+      # register: ansible_authorized_key
+      # become: false
+
+    - name: Add public key to authorized_keys
+      ansible.posix.authorized_key:
+        user: deploy
+        key: "{{ ansible_authorized_key }}"
+        state: present
+        manage_dir: true
+
+    - name: Install deploy private SSH key from vault
+      ansible.builtin.copy:
+        dest: "/home/{{ deploy_user }}/.ssh/id_rsa"
+        content: "{{ vault_deploy_private_key }}"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Install deploy public SSH key
+      ansible.builtin.copy:
+        dest: "/home/{{ deploy_user }}/.ssh/id_rsa.pub"
+        content: "{{ deploy_public_key }}"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: "0644"
+
+    - name: Ensure nginx projects directories exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - path: /etc/nginx/projects_conf
+          owner: root
+          group: root
+          mode: "0755"
+        - path: /etc/nginx/projects
+          owner: "{{ deploy_user }}"
+          group: "{{ deploy_user }}"
+          mode: "0777"
+        - path: /etc/nginx/projects/panels
+          owner: "{{ deploy_user }}"
+          group: "{{ deploy_user }}"
+          mode: "0777"
+        - path: /var/www/server/frontend/shared/runtime/GeoIP
+          owner: "{{ deploy_user }}"
+          group: "{{ deploy_user }}"
+          mode: "0755"
+
+    - name: Install nginx main configuration
+      ansible.builtin.copy:
+        src: nginx.conf
+        dest: /etc/nginx/nginx.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload nginx
+
+    - name: Configure nginx logrotate
+      ansible.builtin.copy:
+        dest: /etc/logrotate.d/nginx
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          /var/log/nginx/*.log {
+              daily
+              rotate 30
+              compress
+              delaycompress
+              missingok
+              notifempty
+              create 0640 www-data adm
+              sharedscripts
+              postrotate
+                  [ -s /run/nginx.pid ] && kill -USR1 $(cat /run/nginx.pid)
+              endscript
+          }
+
+    - name: Ensure nginx service is enabled and started
+      ansible.builtin.service:
+        name: nginx
+        enabled: true
+        state: started
+
+    - name: Configure NOFILE limits in systemd
+      ansible.builtin.lineinfile:
+        path: /etc/systemd/system.conf
+        regexp: "^#?DefaultLimitNOFILE="
+        line: "DefaultLimitNOFILE=40000"
+      notify: Reload systemd daemon
+
+    - name: Configure limits.conf entries
+      ansible.builtin.blockinfile:
+        path: /etc/security/limits.conf
+        marker: "# {mark} ANSIBLE MANAGED NOFILE LIMITS"
+        block: |
+          root hard nofile 40000
+          root soft nofile 40000
+          * soft nofile 40000
+          * hard nofile 40000
+      
+    - name: Configure kernel sysctl params
+      ansible.posix.sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        sysctl_file: /etc/sysctl.d/99-deploy.conf
+        state: present
+        reload: true
+        sysctl_set: true
+      loop:
+        - name: net.ipv4.ip_local_port_range
+          value: "1024 65535"
+        - name: fs.nr_open
+          value: "20000"
+        - name: fs.file-max
+          value: "50000"
+
+    - name: Reboot server after configuration
+      ansible.builtin.reboot:
+        msg: "Server is restarting"
+        reboot_timeout: 1200
+
+  handlers:
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
