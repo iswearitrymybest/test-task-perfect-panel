@@ -13,16 +13,10 @@
           - ansible_distribution_major_version == "13"
         fail_msg: "Playbook is only for Debian 13."
 
-    - name: Detect current SSH user
-      ansible.builtin.command: id -un
-      become: false
-      register: current_ssh_user
-      changed_when: false
-
     - name: Prevent removing current SSH user
       ansible.builtin.assert:
         that:
-          - current_ssh_user.stdout != default_user_to_remove
+          - ansible_user_id != default_user_to_remove
         fail_msg: "Ansible connected under the user {{ default_user_to_remove }}. It cannot be removed during the execution of the playbook."
 
   tasks:
@@ -138,7 +132,7 @@
       # Если ключ, с которого разворачивается система, зашифрован и мы гарантируем, что в authorized_key пользователя ansible только один ключ - в этом случае можно использовать вариант ниже:
       # - name: Read authorized_key
       # ansible.builtin.slurp:
-      #   src: "/home/{{ ansible_user }}/.ssh/authorized_key"
+      #   src: "/home/{{ ansible_user_id }}/.ssh/authorized_key"
       # register: ansible_authorized_key
       # become: false
 
